@@ -7,7 +7,7 @@ public enum ClaudeCLI {
         case notFound
         case notExecutable(String)
         case timedOut
-        case badOutput(exitCode: Int32)
+        case badOutput(exitCode: Int32, said: String)
         case reported(String)
 
         public var errorDescription: String? {
@@ -15,7 +15,8 @@ public enum ClaudeCLI {
             case .notFound: "Claude Code was not found. Set its path in Settings."
             case .notExecutable(let path): "There is no program at \(path). Check the path in Settings."
             case .timedOut: "Claude Code took too long to answer."
-            case .badOutput(let code): "Claude Code gave no readable answer (exit code \(code))."
+            case .badOutput(let code, let said):
+                "Claude Code gave no readable answer (exit code \(code)). " + (said.isEmpty ? "It did not say why." : "It said: \(said)")
             case .reported(let message): "Claude Code reported: \(message)"
             }
         }
@@ -45,12 +46,23 @@ public enum ClaudeCLI {
 
     /// The text `/usage` prints.
     public static func usageText(claudePath: String, workingDirectory: URL, timeout: TimeInterval = 30) async throws -> String {
-        let (output, exitCode) = try await run(claudePath, in: workingDirectory, timeout: timeout)
+        let (output, errors, exitCode) = try await run(claudePath, in: workingDirectory, timeout: timeout)
         guard let answer = try? JSONDecoder().decode(Answer.self, from: output) else {
-            throw Failure.badOutput(exitCode: exitCode)
+            throw Failure.badOutput(exitCode: exitCode, said: reason(in: errors) ?? reason(in: output) ?? "")
         }
         if answer.is_error == true { throw Failure.reported(String((answer.result ?? "unknown error").prefix(160))) }
         return answer.result ?? ""
+    }
+
+    /// The line that says most about a crash. The rest is usually a stack trace.
+    static func reason(in output: Data) -> String? {
+        let lines = String(decoding: output, as: UTF8.self)
+            .replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "")
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let line = lines.first { $0.localizedCaseInsensitiveContains("error") } ?? lines.last
+        return line.map { $0.count > 200 ? $0.prefix(200) + "…" : $0 }
     }
 
     private struct Answer: Decodable {
@@ -58,7 +70,7 @@ public enum ClaudeCLI {
         var is_error: Bool?
     }
 
-    private static func run(_ path: String, in directory: URL, timeout: TimeInterval) async throws -> (Data, Int32) {
+    private static func run(_ path: String, in directory: URL, timeout: TimeInterval) async throws -> (output: Data, errors: Data, exitCode: Int32) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
@@ -67,7 +79,9 @@ public enum ClaudeCLI {
                 process.currentDirectoryURL = directory
                 process.environment = environment(claudePath: path)
                 process.standardInput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
+                // A file, because a second pipe could fill up and block Claude Code while the first is being read.
+                let errors = temporaryFile()
+                process.standardError = errors ?? FileHandle.nullDevice
                 let output = Pipe()
                 process.standardOutput = output
                 do { try process.run() } catch {
@@ -85,10 +99,20 @@ public enum ClaudeCLI {
                 if process.terminationReason == .uncaughtSignal, process.terminationStatus == SIGKILL {
                     continuation.resume(throwing: Failure.timedOut)
                 } else {
-                    continuation.resume(returning: (data, process.terminationStatus))
+                    try? errors?.seek(toOffset: 0)
+                    let errorData = (try? errors?.read(upToCount: 1_000_000)) ?? Data()
+                    continuation.resume(returning: (data, errorData, process.terminationStatus))
                 }
             }
         }
+    }
+
+    /// Deleted as soon as it is open, so nothing stays behind. It lasts until the handle closes.
+    private static func temporaryFile() -> FileHandle? {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { return nil }
+        defer { try? FileManager.default.removeItem(at: file) }
+        return try? FileHandle(forUpdating: file)
     }
 
     /// A small fixed environment, so an API key or other Claude setting in the parent's

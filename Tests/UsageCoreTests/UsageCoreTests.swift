@@ -349,9 +349,32 @@ private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
             try await ClaudeCLI.usageText(claudePath: failing.path, workingDirectory: failing.folder)
         }
         let garbage = try fakeClaude("echo nope; exit 3")
-        await #expect(throws: ClaudeCLI.Failure.badOutput(exitCode: 3)) {
+        await #expect(throws: ClaudeCLI.Failure.badOutput(exitCode: 3, said: "nope")) {
             try await ClaudeCLI.usageText(claudePath: garbage.path, workingDirectory: garbage.folder)
         }
+    }
+
+    @Test func aCrashShowsWhatClaudeCodePrinted() async throws {
+        let crash = try fakeClaude(#"""
+        printf 'node:internal/modules/cjs/loader:1228\n  throw err;\n\n\033[31mError: Cannot find module "x"\033[0m\n    at Module._load\n' >&2; exit 1
+        """#)
+        await #expect(throws: ClaudeCLI.Failure.badOutput(exitCode: 1, said: #"Error: Cannot find module "x""#)) {
+            try await ClaudeCLI.usageText(claudePath: crash.path, workingDirectory: crash.folder)
+        }
+        // More than a pipe holds, which must not block; and no word "error", so the last line counts.
+        let noisy = try fakeClaude("yes warning | head -n 50000 >&2; echo 'env: node: No such file or directory' >&2; exit 127")
+        await #expect(throws: ClaudeCLI.Failure.badOutput(exitCode: 127, said: "env: node: No such file or directory")) {
+            try await ClaudeCLI.usageText(claudePath: noisy.path, workingDirectory: noisy.folder, timeout: 10)
+        }
+        let silent = try fakeClaude("exit 9")
+        await #expect(throws: ClaudeCLI.Failure.badOutput(exitCode: 9, said: "")) {
+            try await ClaudeCLI.usageText(claudePath: silent.path, workingDirectory: silent.folder)
+        }
+    }
+
+    @Test func warningsDoNotSpoilAGoodAnswer() async throws {
+        let fake = try fakeClaude(#"echo 'Error: ignore me' >&2; echo '{"is_error":false,"result":"fine"}'"#)
+        #expect(try await ClaudeCLI.usageText(claudePath: fake.path, workingDirectory: fake.folder) == "fine")
     }
 
     @Test func givesUpOnAHungProcess() async throws {
