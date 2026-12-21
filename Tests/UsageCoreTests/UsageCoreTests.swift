@@ -1,0 +1,254 @@
+import Foundation
+import Testing
+@testable import UsageCore
+
+private func date(_ iso: String) -> Date {
+    ISO8601DateFormatter().date(from: iso)!
+}
+
+private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
+
+@Suite struct ParserTests {
+    static let sample = """
+    You are currently using your subscription to power your Claude Code usage
+
+    Current session: 9% used · 1h 56m of 5h · resets Dec 21 at 5:30pm (America/Denver)
+    Current week (all models): 5% used · day 3 of 7 · resets Dec 26 at 1am (America/Denver)
+    Current week (Fable): 0% used · resets Dec 26 at 1am (America/Denver)
+
+    What's contributing to your usage?
+      57%  Start fresh when you switch tasks · run /clear
+      Top skills: /rex 8%
+    """
+
+    @Test func readsEveryLimit() throws {
+        let windows = try UsageTextParser.parse(Self.sample, now: now)
+        #expect(windows.count == 3)
+        #expect(windows[.fiveHour]?.usedPercent == 9)
+        #expect(windows[.fiveHour]?.resetsAt == date("2026-12-22T00:30:00Z"))
+        #expect(windows[.weekly]?.usedPercent == 5)
+        #expect(windows[.weekly]?.resetsAt == date("2026-12-26T08:00:00Z"))
+        #expect(windows[.weeklyModel("Fable")]?.usedPercent == 0)
+    }
+
+    @Test func keepsThePercentageWhenTheResetTimeIsUnreadable() throws {
+        let windows = try UsageTextParser.parse("Current session: 42% used · resets in a while", now: now)
+        #expect(windows[.fiveHour]?.usedPercent == 42)
+        #expect(windows[.fiveHour]?.resetsAt == nil)
+    }
+
+    @Test func keepsThePercentageWhenThereIsNoResetTime() throws {
+        #expect(try UsageTextParser.parse("Current session: 0% used", now: now)[.fiveHour]?.usedPercent == 0)
+    }
+
+    @Test func turnsRemainingIntoUsed() throws {
+        #expect(try UsageTextParser.parse("Current session: 30% left", now: now)[.fiveHour]?.usedPercent == 70)
+    }
+
+    @Test func aTimeWithoutADateIsTheNextOne() {
+        #expect(UsageTextParser.resetDate("resets 5:30pm (America/Denver)", now: now) == date("2026-12-22T00:30:00Z"))
+        #expect(UsageTextParser.resetDate("resets 1am (America/Denver)", now: now) == date("2026-12-22T08:00:00Z"))
+    }
+
+    @Test func januarySeenInDecemberIsNextYear() {
+        #expect(UsageTextParser.resetDate("resets Jan 2 at 12am (UTC)", now: now) == date("2027-01-02T00:00:00Z"))
+    }
+
+    @Test func anUnknownTimeZoneGivesNoCountdown() {
+        #expect(UsageTextParser.resetDate("resets Dec 26 at 1am (Mars/Olympus)", now: now) == nil)
+    }
+
+    @Test func textWithoutUsageIsAnErrorThatQuotesIt() {
+        let error = #expect(throws: UsageTextParser.NoUsageFound.self) {
+            try UsageTextParser.parse("Please run /login", now: now)
+        }
+        #expect(error?.localizedDescription.contains("Please run /login") == true)
+    }
+}
+
+@Suite struct TrackerTests {
+    let reset = date("2026-12-22T00:30:00Z")
+
+    func reading(_ session: String, _ percent: Double, resets: Date? = nil, at time: Date = now) -> StatusLineReading {
+        StatusLineReading(
+            sessionID: session, recordedAt: time,
+            windows: [.fiveHour: .init(usedPercent: percent, resetsAt: resets ?? reset)]
+        )
+    }
+
+    func polled(_ percent: Double, resets: Date? = nil) -> [WindowID: UsageWindow] {
+        [.fiveHour: UsageWindow(usedPercent: percent, resetsAt: resets ?? reset, updatedAt: now)]
+    }
+
+    @Test func aHigherStatusLineNumberWins() {
+        var tracker = UsageTracker()
+        tracker.apply(poll: polled(9))
+        tracker.apply(statusLine: reading("a", 12))
+        #expect(tracker.windows[.fiveHour]?.usedPercent == 12)
+    }
+
+    @Test func anIdleSessionCannotLowerTheNumber() {
+        var tracker = UsageTracker()
+        tracker.apply(poll: polled(40))
+        tracker.apply(statusLine: reading("idle", 12))
+        #expect(tracker.windows[.fiveHour]?.usedPercent == 40)
+    }
+
+    @Test func aRepeatedReadingDoesNotUndoAPollThatWentDown() {
+        var tracker = UsageTracker()
+        tracker.apply(statusLine: reading("idle", 40))
+        tracker.apply(poll: polled(0))
+        tracker.apply(statusLine: reading("idle", 40, at: now.addingTimeInterval(60)))
+        #expect(tracker.windows[.fiveHour]?.usedPercent == 0)
+    }
+
+    @Test func aNewWindowReplacesTheOldOneAndAnOldOneIsIgnored() {
+        var tracker = UsageTracker()
+        tracker.apply(poll: polled(95))
+        let next = reset.addingTimeInterval(5 * 3600)
+        tracker.apply(statusLine: reading("a", 1, resets: next))
+        #expect(tracker.windows[.fiveHour]?.usedPercent == 1)
+        tracker.apply(statusLine: reading("b", 95))
+        #expect(tracker.windows[.fiveHour]?.usedPercent == 1)
+    }
+
+    @Test func aPollKeepsTheExactResetTimeAndDropsMissingWindows() {
+        var tracker = UsageTracker()
+        let exact = reset.addingTimeInterval(-20)
+        tracker.apply(statusLine: StatusLineReading(sessionID: "a", recordedAt: now, windows: [
+            .fiveHour: .init(usedPercent: 5, resetsAt: exact), .weekly: .init(usedPercent: 5, resetsAt: exact),
+        ]))
+        tracker.apply(poll: polled(9))
+        #expect(tracker.windows[.fiveHour]?.resetsAt == exact)
+        #expect(tracker.windows[.weekly] == nil)
+    }
+
+    @Test func readsTheStatusLineFile() throws {
+        let json = #"{"session_id":"s","recorded_at":1797888326.5,"rate_limits":{"five_hour":{"used_percentage":9,"resets_at":1797899400},"seven_day":null}}"#
+        let reading = try StatusLineReading(json: Data(json.utf8))
+        #expect(reading.windows == [.fiveHour: .init(usedPercent: 9, resetsAt: Date(timeIntervalSince1970: 1_797_899_400))])
+    }
+}
+
+@Suite struct ContentTests {
+    let windows: [WindowID: UsageWindow] = [
+        .fiveHour: UsageWindow(usedPercent: 80, resetsAt: now.addingTimeInterval(2.5 * 3600), updatedAt: now),
+        .weekly: UsageWindow(usedPercent: 5, resetsAt: now.addingTimeInterval(4 * 86400 + 11 * 3600), updatedAt: now),
+    ]
+
+    func content(_ kind: PieceKind, at time: Date = now, _ change: (inout Piece) -> Void = { _ in }) -> PieceContent {
+        var piece = Piece(kind: kind)
+        change(&piece)
+        return PieceContent(
+            piece: piece, windows: windows, now: time,
+            locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "America/Denver")!
+        )
+    }
+
+    @Test func usage() {
+        #expect(content(.usage).text == "80%")
+        #expect(content(.usage).level == .warning)
+        #expect(content(.usage) { $0.direction = .left }.text == "20%")
+        #expect(content(.usage) { $0.criticalAt = 80 }.level == .critical)
+    }
+
+    @Test func timeLeftInBothWindows() {
+        #expect(content(.timeLeft).text == "2h 30m")
+        #expect(content(.timeLeft).fraction == 0.5)
+        #expect(content(.timeLeft) { $0.timeFormat = .colon }.text == "2:30")
+        #expect(content(.timeLeft) { $0.timeFormat = .percent }.text == "50%")
+        #expect(content(.timeLeft) { $0.window = .weekly }.text == "4d 11h")
+        #expect(content(.timeLeft) { $0.window = .weekly; $0.timeFormat = .colon }.text == "4d 11:00")
+        #expect(content(.timeLeft) { $0.window = .weekly; $0.timeFormat = .largest }.text == "4d")
+        #expect(PieceContent.timeLeft(30, duration: 18000, format: .short) == "<1m")
+    }
+
+    @Test func pace() {
+        #expect(content(.pace).text == "1.6×")
+        #expect(content(.pace).level == .critical)
+        #expect(content(.pace) { $0.paceFormat = .difference }.text == "+60%")
+        let early = now.addingTimeInterval(-2.5 * 3600 + 60)
+        #expect(content(.pace, at: early).text == PieceContent.unknownText)
+    }
+
+    @Test func resetTime() {
+        // DateFormatter puts a narrow no-break space before AM and PM.
+        let today = content(.resetTime).text.replacing("\u{202F}", with: " ")
+        #expect(today == "4:56 PM")
+        #expect(content(.resetTime) { $0.window = .weekly }.text.hasPrefix("Sat"))
+    }
+
+    @Test func anExpiredOrMissingWindowIsUnknownNotOld() {
+        let later = now.addingTimeInterval(3 * 3600)
+        #expect(content(.usage, at: later) == content(.usage) { $0.window = .weeklyModel("None") })
+        #expect(content(.usage, at: later).text == PieceContent.unknownText)
+    }
+}
+
+@Suite struct SettingsTests {
+    @Test func roundTrips() throws {
+        let data = try AppSettings().encoded()
+        #expect(try AppSettings.decode(data).encoded() == data)
+    }
+
+    @Test func aShortHandWrittenFileGetsDefaults() throws {
+        let settings = try AppSettings.decode(Data(#"{"refreshMinutes": 0, "pieces": [{"kind": "pace", "window": "weekly:Fable"}]}"#.utf8))
+        #expect(settings.refreshMinutes == 1)
+        #expect(settings.pieces.count == 1)
+        #expect(settings.pieces[0].window == .weeklyModel("Fable"))
+        #expect(settings.pieces[0].warnAt == 110)
+    }
+
+    @Test func aBadValueSaysWhereItIs() {
+        let error = #expect(throws: AppSettings.Unreadable.self) {
+            try AppSettings.decode(Data(#"{"pieces": [{"kind": "usage"}, {"kind": "banana"}]}"#.utf8))
+        }
+        #expect(error?.errorDescription?.contains("pieces[1].kind") == true)
+    }
+}
+
+@Suite struct CLITests {
+    func fakeClaude(_ script: String) throws -> (path: String, folder: URL) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "claude")
+        try Data("#!/bin/sh\n\(script)\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        return (file.path, folder)
+    }
+
+    @Test func returnsTheResultText() async throws {
+        let fake = try fakeClaude(#"echo '{"is_error":false,"result":"Current session: 9% used"}'"#)
+        #expect(try await ClaudeCLI.usageText(claudePath: fake.path, workingDirectory: fake.folder) == "Current session: 9% used")
+    }
+
+    @Test func reportsErrorsAndGarbage() async throws {
+        let failing = try fakeClaude(#"echo '{"is_error":true,"result":"Not logged in"}'; exit 1"#)
+        await #expect(throws: ClaudeCLI.Failure.reported("Not logged in")) {
+            try await ClaudeCLI.usageText(claudePath: failing.path, workingDirectory: failing.folder)
+        }
+        let garbage = try fakeClaude("echo nope; exit 3")
+        await #expect(throws: ClaudeCLI.Failure.badOutput(exitCode: 3)) {
+            try await ClaudeCLI.usageText(claudePath: garbage.path, workingDirectory: garbage.folder)
+        }
+    }
+
+    @Test func givesUpOnAHungProcess() async throws {
+        let fake = try fakeClaude("exec sleep 20")
+        await #expect(throws: ClaudeCLI.Failure.timedOut) {
+            try await ClaudeCLI.usageText(claudePath: fake.path, workingDirectory: fake.folder, timeout: 0.5)
+        }
+    }
+
+    @Test func aWrongCustomPathIsNotSilentlyReplaced() {
+        #expect(throws: ClaudeCLI.Failure.notExecutable("/nope/claude")) {
+            try ClaudeCLI.locate(customPath: "/nope/claude")
+        }
+        #expect(throws: ClaudeCLI.Failure.notFound) {
+            // Only true where Claude Code is not installed system-wide.
+            guard !FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/claude"),
+                  !FileManager.default.isExecutableFile(atPath: "/usr/local/bin/claude") else { throw ClaudeCLI.Failure.notFound }
+            _ = try ClaudeCLI.locate(customPath: "", home: "/nope")
+        }
+    }
+}
