@@ -29,6 +29,11 @@ if let flag = arguments.firstIndex(of: "--snapshots"), arguments.indices.contain
     exit(0)
 }
 
+if let flag = arguments.firstIndex(of: "--doc-images"), arguments.indices.contains(flag + 1) {
+    try DocImages.write(to: URL(fileURLWithPath: arguments[flag + 1]))
+    exit(0)
+}
+
 let delegate = AppDelegate()
 app.delegate = delegate
 app.run()

@@ -50,7 +50,7 @@ struct SettingsView: View {
             Label("Dashboard", systemImage: "square.grid.3x3.fill").tag(Page.dashboard)
             Section("Limits") {
                 ForEach(model.settings.limits) { limit in
-                    Label(limit.window.title, systemImage: symbol(limit.window))
+                    Label(limit.window.title, systemImage: Self.symbol(limit.window))
                         .opacity(limit.on ? 1 : 0.45)
                         .tag(Page.limit(limit.window))
                 }
@@ -67,7 +67,7 @@ struct SettingsView: View {
         }
     }
 
-    private func symbol(_ id: WindowID) -> String {
+    static func symbol(_ id: WindowID) -> String {
         id == .fiveHour ? "clock" : id == .weekly ? "calendar" : "sparkles"
     }
 
@@ -150,7 +150,7 @@ private struct Dashboard: View {
 
 // MARK: One limit
 
-private struct LimitPage: View {
+struct LimitPage: View {
     @ObservedObject var model: AppModel
     @Binding var limit: LimitSettings
 
@@ -235,11 +235,12 @@ struct WidgetPicker: View {
     }
 
     private func tile(_ widget: BarWidget) -> some View {
-        let image = renderer.image(of: widget, in: limit)
+        var pictured = widget
+        if !widget.on { pictured.color = BarWidget.plainColor }
+        let image = renderer.image(of: pictured, in: limit)
         return VStack(spacing: 3) {
             AppKitImage(image: image)
                 .frame(width: image.size.width, height: image.size.height)
-                .saturation(widget.on ? 1 : 0)
                 .opacity(widget.on ? 1 : 0.55)
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .frame(minWidth: 56)
