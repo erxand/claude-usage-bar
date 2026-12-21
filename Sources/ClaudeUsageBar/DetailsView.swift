@@ -48,7 +48,7 @@ struct LimitRows: View {
                 Text(isExpired ? "–" : "\(Int(window.usedPercent.rounded()))% used").monospacedDigit()
             }
             ProgressView(value: isExpired ? 0 : min(window.usedPercent, 100), total: 100)
-                .tint(window.usedPercent >= 90 ? .red : window.usedPercent >= 75 ? .orange : .accentColor)
+                .tint(tint(id, window))
             HStack {
                 Text(timing(id, window, isExpired: isExpired))
                 Spacer()
@@ -59,6 +59,12 @@ struct LimitRows: View {
             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
         .opacity(model.isStale(window) ? 0.5 : 1)
+    }
+
+    /// The same color as in the menu bar, but the accent color where that has none of its own.
+    private func tint(_ id: WindowID, _ window: UsageWindow) -> Color {
+        let limit = model.settings.limits.first { $0.window == id } ?? LimitSettings(window: id)
+        return NSColor(hex: limit.usageColor(at: window.usedPercent)).map { Color(nsColor: $0) } ?? .accentColor
     }
 
     private func timing(_ id: WindowID, _ window: UsageWindow, isExpired: Bool) -> String {

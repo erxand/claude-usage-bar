@@ -34,6 +34,8 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable {
 
     public var isBar: Bool { self == .bar || self == .timeBar }
     public var isRing: Bool { self == .ring || self == .timeRing }
+    /// Whether the color ranges of this widget are about percent used. A label has none, and pace has its own scale.
+    public var followsUsage: Bool { self != .label && self != .pace }
     public var showsUsage: Bool { self == .percent || self == .bar || self == .ring }
 }
 
@@ -66,7 +68,7 @@ public enum PaceFormat: String, Codable, CaseIterable, Sendable {
 }
 
 public struct BarWidget: Codable, Equatable, Identifiable, Sendable {
-    /// Turns to the warning and critical colors as usage rises.
+    /// Follows the widget's color ranges.
     public static let automaticColor = "auto"
     /// The menu bar's own text color.
     public static let plainColor = "plain"
@@ -77,6 +79,8 @@ public struct BarWidget: Codable, Equatable, Identifiable, Sendable {
     public var labelAbove = false
     /// "auto", "plain" or "#RRGGBB".
     public var color = BarWidget.automaticColor
+    /// For the "auto" color. The scale is percent used, or for pace, percent of an even spend.
+    public var colorRanges: ColorRanges
     public var direction = UsageDirection.used
     public var timeFormat = TimeFormat.short
     public var paceFormat = PaceFormat.ratio
@@ -88,10 +92,14 @@ public struct BarWidget: Codable, Equatable, Identifiable, Sendable {
     public init(_ kind: WidgetKind, on: Bool = false) {
         self.kind = kind
         self.on = on
+        colorRanges = kind == .pace ? .pace : .usage
     }
 
+    /// Where this widget's color scale ends. Pace goes past 100%.
+    public var colorScale: Double { kind == .pace ? 200 : 100 }
+
     enum CodingKeys: String, CodingKey {
-        case kind, on, labelAbove, color, direction, timeFormat, paceFormat, width
+        case kind, on, labelAbove, color, colorRanges, direction, timeFormat, paceFormat, width
     }
 
     /// Only `kind` is required. A widget that someone took the trouble to write down is on.
@@ -101,6 +109,7 @@ public struct BarWidget: Codable, Equatable, Identifiable, Sendable {
         on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? true
         labelAbove = try c.decodeIfPresent(Bool.self, forKey: .labelAbove) ?? labelAbove
         color = try c.decodeIfPresent(String.self, forKey: .color) ?? color
+        colorRanges = try c.decodeIfPresent(ColorRanges.self, forKey: .colorRanges) ?? colorRanges
         direction = try c.decodeIfPresent(UsageDirection.self, forKey: .direction) ?? direction
         timeFormat = try c.decodeIfPresent(TimeFormat.self, forKey: .timeFormat) ?? timeFormat
         paceFormat = try c.decodeIfPresent(PaceFormat.self, forKey: .paceFormat) ?? paceFormat
@@ -113,8 +122,6 @@ public struct LimitSettings: Codable, Equatable, Identifiable, Sendable {
     public var window: WindowID
     public var on = true
     public var label: String
-    public var warnAt: Double = 75
-    public var criticalAt: Double = 90
     /// Every kind exactly once. The ones that are on come first, in menu bar order.
     public private(set) var widgets: [BarWidget]
 
@@ -130,7 +137,7 @@ public struct LimitSettings: Codable, Equatable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case window, on, label, warnAt, criticalAt, widgets
+        case window, on, label, widgets
     }
 
     public init(from decoder: Decoder) throws {
@@ -138,8 +145,6 @@ public struct LimitSettings: Codable, Equatable, Identifiable, Sendable {
         self.init(window: try c.decode(WindowID.self, forKey: .window))
         on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? on
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? label
-        warnAt = try c.decodeIfPresent(Double.self, forKey: .warnAt) ?? warnAt
-        criticalAt = try c.decodeIfPresent(Double.self, forKey: .criticalAt) ?? criticalAt
         widgets = Self.complete(try c.decodeIfPresent([BarWidget].self, forKey: .widgets) ?? widgets)
     }
 
@@ -166,6 +171,20 @@ public struct LimitSettings: Codable, Equatable, Identifiable, Sendable {
         widgets[index].on = wasOn
     }
 
+    /// The color for this limit's usage outside the menu bar: the one its usage widget has.
+    public func usageColor(at percent: Double) -> String {
+        let widget = activeWidgets.first { $0.kind.showsUsage } ?? widgets.first { $0.kind == .percent }
+        guard let widget else { return BarWidget.plainColor }
+        return widget.color == BarWidget.automaticColor ? widget.colorRanges.color(at: percent.rounded()) : widget.color
+    }
+
+    fileprivate mutating func useColorRanges(_ ranges: ColorRanges) {
+        for index in widgets.indices where widgets[index].kind.followsUsage {
+            widgets[index].color = BarWidget.automaticColor
+            widgets[index].colorRanges = ranges
+        }
+    }
+
     private static func complete(_ widgets: [BarWidget]) -> [BarWidget] {
         var seen = Set<WidgetKind>()
         var result = widgets.filter { seen.insert($0.kind).inserted }
@@ -181,8 +200,6 @@ public struct AppSettings: Codable, Sendable {
     public var fontSize: Double = 12
     public var boldText = false
     public var spacing: Double = 6
-    public var warnColor = "#FF9F0A"
-    public var criticalColor = "#FF453A"
 
     public var refreshMinutes: Double = 5
     public var staleAfterMinutes: Double = 20
@@ -209,6 +226,11 @@ public struct AppSettings: Codable, Sendable {
         return !missing.isEmpty
     }
 
+    /// Gives every widget whose color follows usage the same ranges, in all limits.
+    public mutating func useColorRangesEverywhere(_ ranges: ColorRanges) {
+        for index in limits.indices { limits[index].useColorRanges(ranges) }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         limits = try c.decodeIfPresent([LimitSettings].self, forKey: .limits) ?? limits
@@ -216,8 +238,6 @@ public struct AppSettings: Codable, Sendable {
         fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize
         boldText = try c.decodeIfPresent(Bool.self, forKey: .boldText) ?? boldText
         spacing = try c.decodeIfPresent(Double.self, forKey: .spacing) ?? spacing
-        warnColor = try c.decodeIfPresent(String.self, forKey: .warnColor) ?? warnColor
-        criticalColor = try c.decodeIfPresent(String.self, forKey: .criticalColor) ?? criticalColor
         refreshMinutes = try c.decodeIfPresent(Double.self, forKey: .refreshMinutes) ?? refreshMinutes
         staleAfterMinutes = try c.decodeIfPresent(Double.self, forKey: .staleAfterMinutes) ?? staleAfterMinutes
         useStatusLine = try c.decodeIfPresent(Bool.self, forKey: .useStatusLine) ?? useStatusLine

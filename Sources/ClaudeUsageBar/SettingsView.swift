@@ -168,28 +168,19 @@ private struct LimitPage: View {
             }
             Section("This limit") {
                 TextField("Label text", text: $limit.label, prompt: Text("None"))
-                percentRow("Warning color from", $limit.warnAt)
-                percentRow("Critical color from", $limit.criticalAt)
             }
             ForEach(limit.activeWidgets) { widget in
                 Section {
                     WidgetOptions(widget: Binding(
                         get: { limit.widgets.first { $0.kind == widget.kind } ?? widget },
                         set: { limit.replaceOptions(with: $0) }
-                    ))
+                    ), useRangesEverywhere: { model.settings.useColorRangesEverywhere($0) })
                 } header: {
                     Text(widget.kind.title).help(widget.kind.help)
                 }
             }
         }
         .formStyle(.grouped)
-    }
-
-    private func percentRow(_ title: String, _ value: Binding<Double>) -> some View {
-        LabeledContent(title) {
-            WholeSlider(value: value, range: 0...100)
-            Text("\(Int(value.wrappedValue))% used").monospacedDigit().frame(width: 72, alignment: .trailing)
-        }
     }
 }
 
@@ -357,6 +348,8 @@ private struct FlowLayout: Layout {
 
 private struct WidgetOptions: View {
     @Binding var widget: BarWidget
+    let useRangesEverywhere: (ColorRanges) -> Void
+    @State private var showsRanges = false
 
     var body: some View {
         if widget.kind.showsUsage {
@@ -381,47 +374,158 @@ private struct WidgetOptions: View {
                 Text("\(Int(widget.width)) pt").monospacedDigit().frame(width: 56, alignment: .trailing)
             }
         }
-        WidgetColorRows(widget: $widget)
+        ColorMenu(title: "Color", color: $widget.color, automatic: automaticColorTitle)
+        if widget.color == BarWidget.automaticColor, widget.kind != .label {
+            // Closed until needed: the band already shows the ranges, and most pages have several widgets.
+            DisclosureGroup(isExpanded: $showsRanges) {
+                ColorRangesEditor(ranges: $widget.colorRanges, scale: widget.colorScale)
+                if widget.kind.followsUsage {
+                    LabeledContent("Use these colors for every widget") {
+                        Button("Apply to all") { useRangesEverywhere(widget.colorRanges) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 16) {
+                    Text("Color ranges")
+                    ColorBand(ranges: widget.colorRanges, scale: widget.colorScale)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation { showsRanges.toggle() } }
+            }
+        }
         if widget.kind != .label { Toggle("Label above", isOn: $widget.labelAbove) }
     }
-}
 
-private struct WidgetColorRows: View {
-    @Binding var widget: BarWidget
-
-    private static let custom = "custom"
-    private static let presets = [
-        ("Blue", "#0A84FF"), ("Green", "#30D158"), ("Yellow", "#FFD60A"), ("Orange", "#FF9F0A"),
-        ("Red", "#FF453A"), ("Pink", "#FF375F"), ("Purple", "#BF5AF2"), ("Gray", "#98989D"),
-    ]
-
-    var body: some View {
-        Picker("Color", selection: Binding(get: { choice }, set: { choose($0) })) {
-            Text(automaticTitle).tag(BarWidget.automaticColor)
-            Text("Same as the menu bar").tag(BarWidget.plainColor)
-            Divider()
-            ForEach(Self.presets, id: \.1) { Text($0.0).tag($0.1) }
-            Divider()
-            Text("Custom").tag(Self.custom)
-        }
-        if choice == Self.custom { HexColorPicker(title: "Custom color", hex: $widget.color) }
-    }
-
-    private var automaticTitle: String {
+    private var automaticColorTitle: String {
         switch widget.kind {
         case .label: "Dimmed"
         case .pace: "Changes with pace"
         default: "Changes with usage"
         }
     }
+}
+
+/// One row per range: where it starts, its color, and buttons to split or remove it.
+private struct ColorRangesEditor: View {
+    @Binding var ranges: ColorRanges
+    let scale: Double
+
+    var body: some View {
+        ForEach(ranges.ranges.indices, id: \.self) { index in
+            HStack(spacing: 10) {
+                Text(title(index)).monospacedDigit().frame(width: 88, alignment: .leading)
+                if index == 0 {
+                    Spacer()
+                } else {
+                    WholeSlider(value: Binding(
+                        get: { ranges.ranges.indices.contains(index) ? ranges.ranges[index].from : 0 },
+                        set: { ranges.setStart($0, at: index, scale: scale) }
+                    ), range: 0...scale)
+                    .help("Where this color starts")
+                }
+                ColorMenu(title: "Color from \(Int(ranges.ranges[index].from))%", color: Binding(
+                    get: { ranges.ranges.indices.contains(index) ? ranges.ranges[index].color : BarWidget.plainColor },
+                    set: { ranges.setColor($0, at: index) }
+                ))
+                .labelsHidden()
+                .fixedSize()
+                .frame(width: 170, alignment: .trailing)
+                Button("Split this range in two", systemImage: "plus") { ranges.split(index, scale: scale) }
+                    .disabled(!ranges.canSplit(index, scale: scale))
+                    .help("Split this range in two")
+                Button("Remove this range", systemImage: "minus") { ranges.remove(index) }
+                    .disabled(ranges.ranges.count == 1)
+                    .help("Remove this range")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func title(_ index: Int) -> String {
+        let from = Int(ranges.ranges[index].from)
+        guard index + 1 < ranges.ranges.count else { return "\(from)% and up" }
+        return "\(from)–\(Int(ranges.ranges[index + 1].from))%"
+    }
+}
+
+/// All the ranges side by side, to see them at a glance.
+private struct ColorBand: View {
+    let ranges: ColorRanges
+    let scale: Double
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                ForEach(ranges.ranges.indices, id: \.self) { index in
+                    let length = max(ranges.end(of: index, scale: scale) - ranges.ranges[index].from, 0)
+                    Color(nsColor: NSColor(hex: ranges.ranges[index].color) ?? .labelColor)
+                        .frame(width: geometry.size.width * min(length / scale, 1))
+                }
+            }
+        }
+        .frame(height: 8)
+        .clipShape(Capsule())
+        .accessibilityHidden(true)
+    }
+}
+
+/// A menu of colors by name, with a color well for any other color.
+private struct ColorMenu: View {
+    let title: String
+    @Binding var color: String
+    /// The name of the "auto" choice, where there is one.
+    var automatic: String?
+
+    private static let custom = "custom"
+    private static let presets = [
+        ("White", "#FFFFFF"), ("Gray", "#98989D"), ("Blue", "#0A84FF"), ("Green", "#30D158"), ("Yellow", "#FFD60A"),
+        ("Orange", "#FF9F0A"), ("Red", "#FF453A"), ("Pink", "#FF375F"), ("Purple", "#BF5AF2"),
+    ]
+
+    var body: some View {
+        HStack {
+            Picker(title, selection: Binding(get: { choice }, set: { choose($0) })) {
+                if let automatic { Text(automatic).tag(BarWidget.automaticColor) }
+                Text("Same as the menu bar").tag(BarWidget.plainColor)
+                Divider()
+                ForEach(Self.presets, id: \.1) { preset in
+                    Label { Text(preset.0) } icon: { Image(nsImage: Self.swatch(preset.1)) }
+                        .labelStyle(.titleAndIcon)
+                        .tag(preset.1)
+                }
+                Divider()
+                Text("Custom").tag(Self.custom)
+            }
+            if choice == Self.custom {
+                ColorPicker("Custom color", selection: Binding(
+                    get: { Color(nsColor: NSColor(hex: color) ?? .labelColor) },
+                    set: { color = NSColor($0).hex }
+                ), supportsOpacity: false)
+                .labelsHidden()
+            }
+        }
+    }
 
     private var choice: String {
-        let fixed = [BarWidget.automaticColor, BarWidget.plainColor] + Self.presets.map(\.1)
-        return fixed.contains(widget.color) ? widget.color : Self.custom
+        let named = (automatic == nil ? [] : [BarWidget.automaticColor]) + [BarWidget.plainColor] + Self.presets.map(\.1)
+        return named.contains(color) ? color : Self.custom
     }
 
     private func choose(_ new: String) {
-        widget.color = new == Self.custom ? "#64D2FF" : new
+        color = new == Self.custom ? "#64D2FF" : new
+    }
+
+    private static func swatch(_ hex: String) -> NSImage {
+        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+            let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5))
+            (NSColor(hex: hex) ?? .labelColor).setFill()
+            circle.fill()
+            NSColor.gray.withAlphaComponent(0.5).setStroke()
+            circle.stroke()
+            return true
+        }
     }
 }
 
@@ -440,8 +544,6 @@ private struct AppPage: View {
                 Toggle("Bold text", isOn: $model.settings.boldText)
                 slider("Space between widgets", $model.settings.spacing, 0...40, unit: "pt")
                 Toggle("Line between limits", isOn: $model.settings.lineBetweenLimits)
-                HexColorPicker(title: "Warning color", hex: $model.settings.warnColor)
-                HexColorPicker(title: "Critical color", hex: $model.settings.criticalColor)
             }
             Section("Updates") {
                 slider("Check every", $model.settings.refreshMinutes, 1...60, unit: "min")
@@ -499,17 +601,5 @@ private struct WholeSlider: View {
         Slider(value: Binding(get: { value }, set: { new in
             if new.rounded() != value { value = new.rounded() }
         }), in: range)
-    }
-}
-
-private struct HexColorPicker: View {
-    let title: String
-    @Binding var hex: String
-
-    var body: some View {
-        ColorPicker(title, selection: Binding(
-            get: { Color(nsColor: NSColor(hex: hex) ?? .labelColor) },
-            set: { hex = NSColor($0).hex }
-        ), supportsOpacity: false)
     }
 }

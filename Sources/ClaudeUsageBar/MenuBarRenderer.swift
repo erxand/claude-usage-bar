@@ -84,7 +84,7 @@ struct MenuBarRenderer {
     private func block(_ widget: BarWidget, _ limit: LimitSettings, _ window: UsageWindow?) -> Block {
         let content = WidgetContent(widget: widget, limit: limit, window: window, now: now)
         let hasLabelAbove = widget.labelAbove && widget.kind != .label && !limit.label.isEmpty
-        let color = color(widget, content.level)
+        let color = color(widget, at: content.colorValue)
         var block: Block
         if widget.kind.isBar {
             block = bar(content.fraction, width: widget.width, color: color)
@@ -98,14 +98,10 @@ struct MenuBarRenderer {
         return block
     }
 
-    private func color(_ widget: BarWidget, _ level: WidgetContent.Level) -> NSColor {
+    private func color(_ widget: BarWidget, at value: Double?) -> NSColor {
         guard widget.color == BarWidget.automaticColor else { return NSColor(hex: widget.color) ?? .labelColor }
         if widget.kind == .label { return .labelColor.faded(0.65) }
-        switch level {
-        case .normal: return .labelColor
-        case .warning: return NSColor(hex: settings.warnColor) ?? .labelColor
-        case .critical: return NSColor(hex: settings.criticalColor) ?? .labelColor
-        }
+        return value.flatMap { NSColor(hex: widget.colorRanges.color(at: $0)) } ?? .labelColor
     }
 
     private func text(_ string: String, size: Double, color: NSColor) -> Block {

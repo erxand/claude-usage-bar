@@ -2,18 +2,13 @@ import Foundation
 
 /// What a widget says right now, before any drawing.
 public struct WidgetContent: Equatable, Sendable {
-    public enum Level: Sendable { case normal, warning, critical }
-
     public var text: String
     /// 0 to 1, for bars and rings. Nil when the number is not known.
     public var fraction: Double?
-    public var level: Level
+    /// Where the widget is on the scale of its color ranges. Nil when the number is not known.
+    public var colorValue: Double?
 
     public static let unknownText = "–"
-
-    /// Pace has its own levels: a little ahead is worth a look, half as much again is trouble.
-    static let paceWarnAt = 1.1
-    static let paceCriticalAt = 1.5
 
     public init(
         widget: BarWidget, limit: LimitSettings, window: UsageWindow?, now: Date,
@@ -21,7 +16,7 @@ public struct WidgetContent: Equatable, Sendable {
     ) {
         text = Self.unknownText
         fraction = nil
-        level = .normal
+        colorValue = nil
 
         if widget.kind == .label { text = limit.label }
         guard let window, !window.isExpired(at: now) else { return }
@@ -47,10 +42,11 @@ public struct WidgetContent: Equatable, Sendable {
         case .pace:
             guard let pace else { return }
             text = Self.pace(pace, format: widget.paceFormat)
-            level = pace >= Self.paceCriticalAt ? .critical : pace >= Self.paceWarnAt ? .warning : .normal
+            colorValue = (pace * 100).rounded()
             return
         }
-        level = window.usedPercent >= limit.criticalAt ? .critical : window.usedPercent >= limit.warnAt ? .warning : .normal
+        // Rounded like the text, so that a widget that says 75% has the color for 75%.
+        colorValue = window.usedPercent.rounded()
     }
 
     public static func timeLeft(_ seconds: TimeInterval, duration: TimeInterval, format: TimeFormat) -> String {

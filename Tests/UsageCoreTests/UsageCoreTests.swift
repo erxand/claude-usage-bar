@@ -135,25 +135,22 @@ private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
     let week = UsageWindow(usedPercent: 5, resetsAt: now.addingTimeInterval(4 * 86400 + 11 * 3600), updatedAt: now)
 
     func content(
-        _ kind: WidgetKind, _ id: WindowID = .fiveHour, at time: Date = now, warnAt: Double = 75, criticalAt: Double = 90,
+        _ kind: WidgetKind, _ id: WindowID = .fiveHour, at time: Date = now,
         _ change: (inout BarWidget) -> Void = { _ in }
     ) -> WidgetContent {
         var widget = BarWidget(kind, on: true)
         change(&widget)
-        var limit = LimitSettings(window: id)
-        limit.warnAt = warnAt
-        limit.criticalAt = criticalAt
         return WidgetContent(
-            widget: widget, limit: limit, window: id == .fiveHour ? session : id == .weekly ? week : nil, now: time,
+            widget: widget, limit: LimitSettings(window: id), window: id == .fiveHour ? session : id == .weekly ? week : nil, now: time,
             locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "America/Denver")!
         )
     }
 
     @Test func usage() {
         #expect(content(.percent).text == "80%")
-        #expect(content(.percent).level == .warning)
+        #expect(content(.percent).colorValue == 80)
         #expect(content(.percent) { $0.direction = .left }.text == "20%")
-        #expect(content(.percent, criticalAt: 80).level == .critical)
+        #expect(content(.percent) { $0.direction = .left }.colorValue == 80)
         #expect(content(.ring).fraction == 0.8)
     }
 
@@ -170,7 +167,7 @@ private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
 
     @Test func pace() {
         #expect(content(.pace).text == "1.6×")
-        #expect(content(.pace).level == .critical)
+        #expect(content(.pace).colorValue == 160)
         #expect(content(.pace) { $0.paceFormat = .difference }.text == "+60%")
         let early = now.addingTimeInterval(-2.5 * 3600 + 60)
         #expect(content(.pace, at: early).text == WidgetContent.unknownText)
@@ -187,6 +184,69 @@ private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
         #expect(content(.percent, at: later).text == WidgetContent.unknownText)
         #expect(content(.percent, at: later) == content(.percent, .weeklyModel("None")))
         #expect(content(.label, at: later).text == "5h")
+    }
+}
+
+@Suite struct ColorRangesTests {
+    typealias Range = ColorRanges.Range
+
+    func starts(_ ranges: ColorRanges) -> [Double] { ranges.ranges.map(\.from) }
+
+    @Test func picksTheColorAtTheBoundaries() {
+        let ranges = ColorRanges([Range(from: 0, color: "white"), Range(from: 75, color: "yellow"), Range(from: 90, color: "red")])
+        #expect([0, 74, 75, 89, 90, 100, 130].map(ranges.color) == ["white", "white", "yellow", "yellow", "red", "red", "red"])
+    }
+
+    @Test func putsAnyListInOrder() {
+        #expect(starts(ColorRanges([Range(from: 90, color: "c"), Range(from: 20, color: "b"), Range(from: 90, color: "d")])) == [0, 90])
+        #expect(ColorRanges([]).color(at: 50) == "plain")
+    }
+
+    @Test func aStartStopsAtItsNeighbors() {
+        var ranges = ColorRanges.usage
+        ranges.setStart(95, at: 1, scale: 100)
+        #expect(starts(ranges) == [0, 89, 90])
+        ranges.setStart(0, at: 1, scale: 100)
+        #expect(starts(ranges) == [0, 1, 90])
+        ranges.setStart(500, at: 2, scale: 100)
+        ranges.setStart(50, at: 0, scale: 100)
+        #expect(starts(ranges) == [0, 1, 100])
+    }
+
+    @Test func splitAndRemove() {
+        var ranges = ColorRanges.usage
+        ranges.split(2, scale: 100)
+        #expect(starts(ranges) == [0, 75, 90, 95])
+        #expect(ranges.ranges[3].color == ranges.ranges[2].color)
+        ranges.remove(0)
+        #expect(starts(ranges) == [0, 90, 95])
+        ranges.remove(2)
+        ranges.remove(1)
+        ranges.remove(0)
+        #expect(starts(ranges) == [0])
+        var narrow = ColorRanges([Range(from: 0, color: "a"), Range(from: 99, color: "b")])
+        narrow.split(1, scale: 100)
+        #expect(starts(narrow) == [0, 99])
+    }
+
+    @Test func applyToAllSkipsLabelsAndPace() {
+        var settings = AppSettings()
+        let ranges = ColorRanges([Range(from: 0, color: "#FFFFFF"), Range(from: 50, color: "#FF0000")])
+        settings.useColorRangesEverywhere(ranges)
+        for widget in settings.limits.flatMap(\.widgets) {
+            #expect((widget.colorRanges == ranges) == widget.kind.followsUsage)
+        }
+        #expect(settings.limits[1].usageColor(at: 49.6) == "#FF0000")
+    }
+
+    @Test func readsAPlainListAndOldFiles() throws {
+        let settings = try AppSettings.decode(Data(#"""
+        {"warnColor": "#FF9F0A", "limits": [{"window": "weekly", "warnAt": 75, "widgets": [
+          {"kind": "ring", "colorRanges": [{"from": 0, "color": "#FFFFFF"}, {"from": 60, "color": "#FFD60A"}]}, {"kind": "bar"}
+        ]}]}
+        """#.utf8))
+        #expect(starts(settings.limits[0].widgets[0].colorRanges) == [0, 60])
+        #expect(settings.limits[0].widgets[1].colorRanges == .usage)
     }
 }
 

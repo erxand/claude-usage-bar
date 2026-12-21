@@ -43,8 +43,11 @@ want. Drag the ones in use to reorder them, and drag the limits in the sidebar t
 | Reset time | The clock time of the reset |
 | Pace | Usage compared with an even spend. Above `1.0×`, you run out before the reset |
 
-Each widget in use has its own options below, such as color and format. The gear at the bottom of the sidebar has the
-settings for the whole app: text size, spacing, how often to check, and opening at login.
+Each widget in use has its own options below, such as color and format. Its color can change with usage: open **Color
+ranges** to choose where each color starts, split a range to add another color, or use the same colors for every widget.
+
+The gear at the bottom of the sidebar has the settings for the whole app: text size, spacing, how often to check, and
+opening at login.
 
 ![A menu bar item with more widgets](docs/menubar-showcase-dark.png)
 
@@ -55,7 +58,10 @@ the app runs. Leave out anything you don't want to change from the default:
 {
   "refreshMinutes": 3,
   "limits": [
-    { "window": "fiveHour", "widgets": [{ "kind": "ring" }, { "kind": "timeLeft", "timeFormat": "colon" }] },
+    { "window": "fiveHour", "widgets": [
+      { "kind": "ring", "colorRanges": [{ "from": 0, "color": "#FFFFFF" }, { "from": 80, "color": "#FF453A" }] },
+      { "kind": "timeLeft", "timeFormat": "colon" }
+    ] },
     { "window": "weekly", "label": "week", "widgets": [{ "kind": "label" }, { "kind": "pace" }] }
   ]
 }
