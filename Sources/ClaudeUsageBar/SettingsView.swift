@@ -61,8 +61,11 @@ struct SettingsView: View {
             HStack(spacing: 14) {
                 Button("App settings", systemImage: "gearshape") { page = .app }
                     .foregroundStyle(page == .app ? Color.accentColor : .secondary)
+                    .help("App settings: text size, updates, open at login")
                 Button("Check usage now", systemImage: "arrow.clockwise", action: model.refresh).disabled(model.isRefreshing)
+                    .help("Check usage now")
                 Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
+                    .help("Quit Claude Usage Bar")
                 Spacer()
             }
             .font(.system(size: 15))
