@@ -11,22 +11,20 @@ enum Snapshots {
         let now = Date()
         let model = AppModel(folder: folder)
 
-        model.loadSample(sample(now, updated: now), pieces: AppSettings.defaultPieces, now: now)
+        model.loadSample(sample(now, updated: now), limits: AppSettings.defaultLimits, now: now)
         try png(menuBar(model, .darkAqua), folder, "menubar-default-dark")
         try png(menuBar(model, .aqua), folder, "menubar-default-light")
         try png(view(DetailsView(model: model) {}, width: 300), folder, "popover")
-        try png(view(SettingsView(model: model), width: 720, height: 680), folder, "settings")
-        try png(view(SettingsView(model: model, tab: .general), width: 720, height: 680), folder, "settings-general")
 
-        model.loadSample(sample(now, updated: now), pieces: showcase, now: now)
+        model.loadSample(sample(now, updated: now), limits: showcase, now: now)
         try png(menuBar(model, .darkAqua), folder, "menubar-showcase-dark")
         try png(menuBar(model, .aqua), folder, "menubar-showcase-light")
 
-        model.loadSample(sample(now, updated: now.addingTimeInterval(-7300)), pieces: AppSettings.defaultPieces, now: now)
+        model.loadSample(sample(now, updated: now.addingTimeInterval(-7300)), limits: AppSettings.defaultLimits, now: now)
         try png(menuBar(model, .darkAqua), folder, "menubar-stale-dark")
         try png(view(DetailsView(model: model) {}, width: 300), folder, "popover-stale")
 
-        model.loadSample([:], pieces: AppSettings.defaultPieces, now: now)
+        model.loadSample([:], limits: AppSettings.defaultLimits, now: now)
         try png(menuBar(model, .darkAqua), folder, "menubar-empty-dark")
     }
 
@@ -38,24 +36,22 @@ enum Snapshots {
         ]
     }
 
-    private static var showcase: [Piece] {
-        func piece(_ kind: PieceKind, _ window: WindowID, _ change: (inout Piece) -> Void) -> Piece {
-            var piece = Piece(kind: kind)
-            piece.window = window
-            change(&piece)
-            return piece
+    private static var showcase: [LimitSettings] {
+        func widget(_ kind: WidgetKind, _ change: (inout BarWidget) -> Void = { _ in }) -> BarWidget {
+            var widget = BarWidget(kind, on: true)
+            change(&widget)
+            return widget
         }
         return [
-            piece(.usage, .fiveHour) { $0.style = .ring },
-            piece(.usage, .fiveHour) { $0.label = "5H"; $0.labelPosition = .top; $0.bold = true },
-            piece(.timeLeft, .fiveHour) { $0.label = "LEFT"; $0.labelPosition = .top; $0.timeFormat = .colon },
-            piece(.divider, .fiveHour) { _ in },
-            piece(.usage, .weekly) { $0.style = .bar; $0.label = "wk"; $0.color = "#30D158" },
-            piece(.timeLeft, .weekly) { $0.style = .bar; $0.label = "TIME"; $0.labelPosition = .top; $0.width = 30 },
-            piece(.pace, .weekly) { _ in },
-            piece(.divider, .fiveHour) { $0.label = "•" },
-            piece(.usage, .weeklyModel("Fable")) { $0.label = "Fable" },
-            piece(.resetTime, .weekly) { _ in },
+            LimitSettings(window: .fiveHour, widgets: [
+                widget(.ring), widget(.percent) { $0.labelAbove = true },
+                widget(.timeLeft) { $0.labelAbove = true; $0.timeFormat = .colon },
+            ]),
+            LimitSettings(window: .weekly, widgets: [
+                widget(.label), widget(.bar) { $0.color = "#30D158" }, widget(.timeBar) { $0.labelAbove = true; $0.width = 30 },
+                widget(.pace), widget(.resetTime) { $0.color = BarWidget.plainColor },
+            ]),
+            LimitSettings(window: .weeklyModel("Fable"), widgets: [widget(.label), widget(.percent)]),
         ]
     }
 

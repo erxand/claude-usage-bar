@@ -67,9 +67,7 @@ final class AppModel: ObservableObject {
     /// True when the menu bar should warn that its numbers cannot be trusted.
     var needsAttention: Bool {
         if windows.isEmpty { return refreshError != nil }
-        return settings.pieces.contains { piece in
-            piece.kind != .divider && windows[piece.window].map(isStale) ?? false
-        }
+        return settings.limits.contains { $0.on && windows[$0.window].map(isStale) ?? false }
     }
 
     private func tick() {
@@ -100,6 +98,7 @@ final class AppModel: ObservableObject {
                 tracker.apply(poll: try UsageTextParser.parse(text, now: Date()))
                 refreshError = nil
                 failuresInARow = 0
+                addReportedLimits()
             } catch {
                 refreshError = error.localizedDescription
                 failuresInARow += 1
@@ -107,6 +106,12 @@ final class AppModel: ObservableObject {
             now = Date()
             isRefreshing = false
         }
+    }
+
+    /// A model can get its own limit at any time; it then shows up in Settings by itself.
+    private func addReportedLimits() {
+        var updated = settings
+        if updated.addMissingLimits(windows.keys) { settings = updated }
     }
 
     private func loadStatusLine() {
@@ -129,6 +134,7 @@ final class AppModel: ObservableObject {
             settings = loaded
             isLoadingSettings = false
             settingsError = nil
+            addReportedLimits()
         } catch {
             settingsError = error.localizedDescription
         }
@@ -165,10 +171,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func resetSettings() {
+        settings = AppSettings()
+        addReportedLimits()
+    }
+
     /// For snapshots only.
-    func loadSample(_ windows: [WindowID: UsageWindow], pieces: [Piece], now: Date) {
+    func loadSample(_ windows: [WindowID: UsageWindow], limits: [LimitSettings], now: Date) {
         isLoadingSettings = true
-        settings.pieces = pieces
+        settings.limits = limits
         isLoadingSettings = false
         tracker = UsageTracker()
         tracker.apply(poll: windows)

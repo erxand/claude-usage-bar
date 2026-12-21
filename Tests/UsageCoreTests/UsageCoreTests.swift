@@ -131,36 +131,41 @@ private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
 }
 
 @Suite struct ContentTests {
-    let windows: [WindowID: UsageWindow] = [
-        .fiveHour: UsageWindow(usedPercent: 80, resetsAt: now.addingTimeInterval(2.5 * 3600), updatedAt: now),
-        .weekly: UsageWindow(usedPercent: 5, resetsAt: now.addingTimeInterval(4 * 86400 + 11 * 3600), updatedAt: now),
-    ]
+    let session = UsageWindow(usedPercent: 80, resetsAt: now.addingTimeInterval(2.5 * 3600), updatedAt: now)
+    let week = UsageWindow(usedPercent: 5, resetsAt: now.addingTimeInterval(4 * 86400 + 11 * 3600), updatedAt: now)
 
-    func content(_ kind: PieceKind, at time: Date = now, _ change: (inout Piece) -> Void = { _ in }) -> PieceContent {
-        var piece = Piece(kind: kind)
-        change(&piece)
-        return PieceContent(
-            piece: piece, windows: windows, now: time,
+    func content(
+        _ kind: WidgetKind, _ id: WindowID = .fiveHour, at time: Date = now, warnAt: Double = 75, criticalAt: Double = 90,
+        _ change: (inout BarWidget) -> Void = { _ in }
+    ) -> WidgetContent {
+        var widget = BarWidget(kind, on: true)
+        change(&widget)
+        var limit = LimitSettings(window: id)
+        limit.warnAt = warnAt
+        limit.criticalAt = criticalAt
+        return WidgetContent(
+            widget: widget, limit: limit, window: id == .fiveHour ? session : id == .weekly ? week : nil, now: time,
             locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "America/Denver")!
         )
     }
 
     @Test func usage() {
-        #expect(content(.usage).text == "80%")
-        #expect(content(.usage).level == .warning)
-        #expect(content(.usage) { $0.direction = .left }.text == "20%")
-        #expect(content(.usage) { $0.criticalAt = 80 }.level == .critical)
+        #expect(content(.percent).text == "80%")
+        #expect(content(.percent).level == .warning)
+        #expect(content(.percent) { $0.direction = .left }.text == "20%")
+        #expect(content(.percent, criticalAt: 80).level == .critical)
+        #expect(content(.ring).fraction == 0.8)
     }
 
     @Test func timeLeftInBothWindows() {
         #expect(content(.timeLeft).text == "2h 30m")
-        #expect(content(.timeLeft).fraction == 0.5)
+        #expect(content(.timeBar).fraction == 0.5)
         #expect(content(.timeLeft) { $0.timeFormat = .colon }.text == "2:30")
         #expect(content(.timeLeft) { $0.timeFormat = .percent }.text == "50%")
-        #expect(content(.timeLeft) { $0.window = .weekly }.text == "4d 11h")
-        #expect(content(.timeLeft) { $0.window = .weekly; $0.timeFormat = .colon }.text == "4d 11:00")
-        #expect(content(.timeLeft) { $0.window = .weekly; $0.timeFormat = .largest }.text == "4d")
-        #expect(PieceContent.timeLeft(30, duration: 18000, format: .short) == "<1m")
+        #expect(content(.timeLeft, .weekly).text == "4d 11h")
+        #expect(content(.timeLeft, .weekly) { $0.timeFormat = .colon }.text == "4d 11:00")
+        #expect(content(.timeLeft, .weekly) { $0.timeFormat = .largest }.text == "4d")
+        #expect(WidgetContent.timeLeft(30, duration: 18000, format: .short) == "<1m")
     }
 
     @Test func pace() {
@@ -168,42 +173,98 @@ private let now = date("2026-12-21T21:26:00Z") // 2:26pm in Denver
         #expect(content(.pace).level == .critical)
         #expect(content(.pace) { $0.paceFormat = .difference }.text == "+60%")
         let early = now.addingTimeInterval(-2.5 * 3600 + 60)
-        #expect(content(.pace, at: early).text == PieceContent.unknownText)
+        #expect(content(.pace, at: early).text == WidgetContent.unknownText)
     }
 
     @Test func resetTime() {
         // DateFormatter puts a narrow no-break space before AM and PM.
-        let today = content(.resetTime).text.replacing("\u{202F}", with: " ")
-        #expect(today == "4:56 PM")
-        #expect(content(.resetTime) { $0.window = .weekly }.text.hasPrefix("Sat"))
+        #expect(content(.resetTime).text.replacing("\u{202F}", with: " ") == "4:56 PM")
+        #expect(content(.resetTime, .weekly).text.hasPrefix("Sat"))
     }
 
     @Test func anExpiredOrMissingWindowIsUnknownNotOld() {
         let later = now.addingTimeInterval(3 * 3600)
-        #expect(content(.usage, at: later) == content(.usage) { $0.window = .weeklyModel("None") })
-        #expect(content(.usage, at: later).text == PieceContent.unknownText)
+        #expect(content(.percent, at: later).text == WidgetContent.unknownText)
+        #expect(content(.percent, at: later) == content(.percent, .weeklyModel("None")))
+        #expect(content(.label, at: later).text == "5h")
     }
 }
 
 @Suite struct SettingsTests {
+    func kinds(_ limit: LimitSettings) -> [WidgetKind] { limit.activeWidgets.map(\.kind) }
+
+    @Test func everyLimitHasEveryWidgetOnce() {
+        for limit in AppSettings().limits {
+            #expect(Set(limit.widgets.map(\.kind)) == Set(WidgetKind.allCases))
+            #expect(limit.widgets.count == WidgetKind.allCases.count)
+        }
+    }
+
+    @Test func toggleAddsAtTheEndAndRemoves() {
+        var limit = LimitSettings(window: .fiveHour)
+        limit.toggle(.ring)
+        #expect(kinds(limit) == [.label, .percent, .timeLeft, .ring])
+        limit.toggle(.percent)
+        #expect(kinds(limit) == [.label, .timeLeft, .ring])
+        #expect(limit.widgets.count == WidgetKind.allCases.count)
+    }
+
+    @Test func moveReordersOnlyWhatIsOn() {
+        var limit = LimitSettings(window: .fiveHour)
+        limit.move(.timeLeft, to: 0)
+        #expect(kinds(limit) == [.timeLeft, .label, .percent])
+        limit.move(.timeLeft, to: 99)
+        #expect(kinds(limit) == [.label, .percent, .timeLeft])
+        let before = limit
+        limit.move(.pace, to: 0)
+        #expect(limit == before)
+    }
+
+    @Test func optionsKeepTheirPlaceAndCannotTurnAWidgetOff() {
+        var limit = LimitSettings(window: .fiveHour)
+        var percent = BarWidget(.percent, on: false)
+        percent.direction = .left
+        limit.replaceOptions(with: percent)
+        #expect(kinds(limit) == [.label, .percent, .timeLeft])
+        #expect(limit.activeWidgets[1].direction == .left)
+    }
+
+    @Test func aNewModelLimitIsAddedOnceAndOff() {
+        var settings = AppSettings()
+        let wasAdded = settings.addMissingLimits([.weekly, .weeklyModel("Fable")])
+        #expect(wasAdded)
+        #expect(settings.limits.map(\.window) == [.fiveHour, .weekly, .weeklyModel("Fable")])
+        #expect(settings.limits[2].on == false)
+        let wasAddedAgain = settings.addMissingLimits([.weeklyModel("Fable")])
+        #expect(!wasAddedAgain)
+    }
+
     @Test func roundTrips() throws {
-        let data = try AppSettings().encoded()
-        #expect(try AppSettings.decode(data).encoded() == data)
+        var settings = AppSettings()
+        settings.limits[0].toggle(.pace)
+        settings.limits[0].move(.pace, to: 0)
+        let decoded = try AppSettings.decode(settings.encoded())
+        #expect(decoded.limits == settings.limits)
+        #expect(try decoded.encoded() == settings.encoded())
     }
 
     @Test func aShortHandWrittenFileGetsDefaults() throws {
-        let settings = try AppSettings.decode(Data(#"{"refreshMinutes": 0, "pieces": [{"kind": "pace", "window": "weekly:Fable"}]}"#.utf8))
+        let settings = try AppSettings.decode(Data(#"""
+        {"refreshMinutes": 0, "limits": [
+          {"window": "weekly:Fable", "widgets": [{"kind": "pace"}, {"kind": "ring"}, {"kind": "pace"}]}, {"window": "weekly:Fable"}
+        ]}
+        """#.utf8))
         #expect(settings.refreshMinutes == 1)
-        #expect(settings.pieces.count == 1)
-        #expect(settings.pieces[0].window == .weeklyModel("Fable"))
-        #expect(settings.pieces[0].warnAt == 110)
+        #expect(settings.limits.count == 1)
+        #expect(settings.limits[0].label == "Fable")
+        #expect(kinds(settings.limits[0]) == [.pace, .ring])
     }
 
     @Test func aBadValueSaysWhereItIs() {
         let error = #expect(throws: AppSettings.Unreadable.self) {
-            try AppSettings.decode(Data(#"{"pieces": [{"kind": "usage"}, {"kind": "banana"}]}"#.utf8))
+            try AppSettings.decode(Data(#"{"limits": [{"window": "weekly", "widgets": [{"kind": "banana"}]}]}"#.utf8))
         }
-        #expect(error?.errorDescription?.contains("pieces[1].kind") == true)
+        #expect(error?.errorDescription?.contains("limits[0].widgets[0].kind") == true)
     }
 }
 

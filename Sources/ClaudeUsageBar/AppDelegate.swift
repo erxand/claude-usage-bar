@@ -79,13 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
-            window.title = "Claude Usage Bar Settings"
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 720, height: 680))
-            window.center()
-            settingsWindow = window
+            settingsWindow = SettingsView.makeWindow(model: model)
         }
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate()

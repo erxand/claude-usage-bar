@@ -1,23 +1,40 @@
 import Foundation
 
-public enum PieceKind: String, Codable, CaseIterable, Sendable {
-    case usage, timeLeft, resetTime, pace, divider
+/// The things a limit can show in the menu bar. Each limit has one of each, on or off.
+public enum WidgetKind: String, Codable, CaseIterable, Sendable {
+    case label, percent, bar, ring, timeLeft, timeBar, timeRing, resetTime, pace
 
     public var title: String {
         switch self {
-        case .usage: "Usage"
+        case .label: "Label"
+        case .percent: "Percent"
+        case .bar: "Usage bar"
+        case .ring: "Usage ring"
         case .timeLeft: "Time left"
+        case .timeBar: "Time bar"
+        case .timeRing: "Time ring"
         case .resetTime: "Reset time"
         case .pace: "Pace"
-        case .divider: "Divider"
         }
     }
 
-    public var hasFraction: Bool { self == .usage || self == .timeLeft }
-}
+    public var help: String {
+        switch self {
+        case .label: "The name of the limit"
+        case .percent: "How much of the limit you have used, or have left"
+        case .bar: "Usage as a bar"
+        case .ring: "Usage as a ring"
+        case .timeLeft: "How long until the limit resets"
+        case .timeBar: "Time left as a bar that empties"
+        case .timeRing: "Time left as a ring that empties"
+        case .resetTime: "The clock time of the reset"
+        case .pace: "Your usage compared with an even spend. Above 1.0× you run out before the reset"
+        }
+    }
 
-public enum PieceStyle: String, Codable, CaseIterable, Sendable {
-    case text, bar, ring
+    public var isBar: Bool { self == .bar || self == .timeBar }
+    public var isRing: Bool { self == .ring || self == .timeRing }
+    public var showsUsage: Bool { self == .percent || self == .bar || self == .ring }
 }
 
 public enum UsageDirection: String, Codable, CaseIterable, Sendable {
@@ -32,7 +49,7 @@ public enum TimeFormat: String, Codable, CaseIterable, Sendable {
         case .short: "3h 4m"
         case .colon: "3:04"
         case .largest: "3h"
-        case .percent: "61% of the window"
+        case .percent: "61%"
         }
     }
 }
@@ -48,116 +65,171 @@ public enum PaceFormat: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public enum LabelPosition: String, Codable, CaseIterable, Sendable {
-    case left, top
-}
+public struct BarWidget: Codable, Equatable, Identifiable, Sendable {
+    /// Turns to the warning and critical colors as usage rises.
+    public static let automaticColor = "auto"
+    /// The menu bar's own text color.
+    public static let plainColor = "plain"
 
-/// One thing in the menu bar. Colors are "#RRGGBB"; an empty color means the menu bar's own text color.
-public struct Piece: Codable, Identifiable, Sendable {
-    /// Only for the settings window's list; not saved.
-    public var id = UUID()
+    public var kind: WidgetKind
+    public var on = false
+    /// The limit's label in small text above the widget.
+    public var labelAbove = false
+    /// "auto", "plain" or "#RRGGBB".
+    public var color = BarWidget.automaticColor
+    public var direction = UsageDirection.used
+    public var timeFormat = TimeFormat.short
+    public var paceFormat = PaceFormat.ratio
+    /// The length of a bar.
+    public var width: Double = 40
 
-    public var kind: PieceKind
-    public var window: WindowID = .fiveHour
-    public var style: PieceStyle = .text
-    public var direction: UsageDirection = .used
-    public var timeFormat: TimeFormat = .short
-    public var paceFormat: PaceFormat = .ratio
-    public var label = ""
-    public var labelPosition: LabelPosition = .left
-    /// Text: the least space to take, 0 for only what it needs. Bar: its length.
-    public var width: Double = 0
-    public var bold = false
-    public var color = ""
-    public var colorByLevel = true
-    public var warnAt: Double = 75
-    public var criticalAt: Double = 90
-    public var warnColor = "#FF9F0A"
-    public var criticalColor = "#FF453A"
+    public var id: WidgetKind { kind }
 
-    public init(kind: PieceKind) {
+    public init(_ kind: WidgetKind, on: Bool = false) {
         self.kind = kind
-        if kind == .pace {
-            warnAt = 110
-            criticalAt = 150
-        }
+        self.on = on
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, window, style, direction, timeFormat, paceFormat, label, labelPosition, width, bold
-        case color, colorByLevel, warnAt, criticalAt, warnColor, criticalColor
+        case kind, on, labelAbove, color, direction, timeFormat, paceFormat, width
     }
 
-    /// Only `kind` is required, so a hand-written piece can be as short as {"kind": "pace"}.
+    /// Only `kind` is required. A widget that someone took the trouble to write down is on.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(kind: try c.decode(PieceKind.self, forKey: .kind))
-        window = try c.decodeIfPresent(WindowID.self, forKey: .window) ?? window
-        style = try c.decodeIfPresent(PieceStyle.self, forKey: .style) ?? style
+        self.init(try c.decode(WidgetKind.self, forKey: .kind))
+        on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? true
+        labelAbove = try c.decodeIfPresent(Bool.self, forKey: .labelAbove) ?? labelAbove
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? color
         direction = try c.decodeIfPresent(UsageDirection.self, forKey: .direction) ?? direction
         timeFormat = try c.decodeIfPresent(TimeFormat.self, forKey: .timeFormat) ?? timeFormat
         paceFormat = try c.decodeIfPresent(PaceFormat.self, forKey: .paceFormat) ?? paceFormat
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? label
-        labelPosition = try c.decodeIfPresent(LabelPosition.self, forKey: .labelPosition) ?? labelPosition
-        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? width
-        bold = try c.decodeIfPresent(Bool.self, forKey: .bold) ?? bold
-        color = try c.decodeIfPresent(String.self, forKey: .color) ?? color
-        colorByLevel = try c.decodeIfPresent(Bool.self, forKey: .colorByLevel) ?? colorByLevel
-        warnAt = try c.decodeIfPresent(Double.self, forKey: .warnAt) ?? warnAt
-        criticalAt = try c.decodeIfPresent(Double.self, forKey: .criticalAt) ?? criticalAt
-        warnColor = try c.decodeIfPresent(String.self, forKey: .warnColor) ?? warnColor
-        criticalColor = try c.decodeIfPresent(String.self, forKey: .criticalColor) ?? criticalColor
+        width = min(max(try c.decodeIfPresent(Double.self, forKey: .width) ?? width, 10), 200)
+    }
+}
+
+/// One limit (5-hour, weekly, or a model's weekly limit) and what it shows in the menu bar.
+public struct LimitSettings: Codable, Equatable, Identifiable, Sendable {
+    public var window: WindowID
+    public var on = true
+    public var label: String
+    public var warnAt: Double = 75
+    public var criticalAt: Double = 90
+    /// Every kind exactly once. The ones that are on come first, in menu bar order.
+    public private(set) var widgets: [BarWidget]
+
+    public var id: WindowID { window }
+    public var activeWidgets: [BarWidget] { widgets.filter(\.on) }
+    public var inactiveWidgets: [BarWidget] { widgets.filter { !$0.on } }
+
+    public init(window: WindowID, on: Bool = true, widgets: [BarWidget] = [BarWidget(.label, on: true), BarWidget(.percent, on: true), BarWidget(.timeLeft, on: true)]) {
+        self.window = window
+        self.on = on
+        label = window == .fiveHour ? "5h" : window == .weekly ? "wk" : window.modelName ?? window.rawValue
+        self.widgets = Self.complete(widgets)
     }
 
-    public var title: String {
-        switch kind {
-        case .divider: label.isEmpty ? "Divider" : "Divider \"\(label)\""
-        case .usage: "\(window.title) \(direction == .used ? "used" : "unused")"
-        case .timeLeft, .resetTime, .pace: "\(window.title) \(kind.title.lowercased())"
-        }
+    enum CodingKeys: String, CodingKey {
+        case window, on, label, warnAt, criticalAt, widgets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(window: try c.decode(WindowID.self, forKey: .window))
+        on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? on
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? label
+        warnAt = try c.decodeIfPresent(Double.self, forKey: .warnAt) ?? warnAt
+        criticalAt = try c.decodeIfPresent(Double.self, forKey: .criticalAt) ?? criticalAt
+        widgets = Self.complete(try c.decodeIfPresent([BarWidget].self, forKey: .widgets) ?? widgets)
+    }
+
+    /// Turns a widget on, as the last one in the menu bar, or off.
+    public mutating func toggle(_ kind: WidgetKind) {
+        guard let index = widgets.firstIndex(where: { $0.kind == kind }) else { return }
+        var widget = widgets.remove(at: index)
+        widget.on.toggle()
+        widgets.insert(widget, at: activeWidgets.count)
+    }
+
+    /// Moves a widget that is on to a place among the ones that are on.
+    public mutating func move(_ kind: WidgetKind, to place: Int) {
+        guard let index = widgets.firstIndex(where: { $0.kind == kind }), widgets[index].on else { return }
+        let widget = widgets.remove(at: index)
+        widgets.insert(widget, at: min(max(place, 0), activeWidgets.count))
+    }
+
+    /// Changes one widget's options. Turning it on or off is `toggle`'s job, because that also moves it.
+    public mutating func replaceOptions(with widget: BarWidget) {
+        guard let index = widgets.firstIndex(where: { $0.kind == widget.kind }) else { return }
+        let wasOn = widgets[index].on
+        widgets[index] = widget
+        widgets[index].on = wasOn
+    }
+
+    private static func complete(_ widgets: [BarWidget]) -> [BarWidget] {
+        var seen = Set<WidgetKind>()
+        var result = widgets.filter { seen.insert($0.kind).inserted }
+        result += WidgetKind.allCases.filter { !seen.contains($0) }.map { BarWidget($0) }
+        return result.filter(\.on) + result.filter { !$0.on }
     }
 }
 
 public struct AppSettings: Codable, Sendable {
+    /// In menu bar order.
+    public var limits: [LimitSettings] = AppSettings.defaultLimits
+    public var lineBetweenLimits = true
+    public var fontSize: Double = 12
+    public var boldText = false
+    public var spacing: Double = 6
+    public var warnColor = "#FF9F0A"
+    public var criticalColor = "#FF453A"
+
     public var refreshMinutes: Double = 5
     public var staleAfterMinutes: Double = 20
     public var useStatusLine = true
     /// Empty means look in the usual places.
     public var claudePath = ""
-    public var fontSize: Double = 12
-    public var spacing: Double = 6
-    public var pieces: [Piece] = AppSettings.defaultPieces
 
     public init() {}
 
-    public static var defaultPieces: [Piece] {
-        var session = Piece(kind: .usage)
-        session.label = "5h"
-        let sessionLeft = Piece(kind: .timeLeft)
-        var week = Piece(kind: .usage)
-        week.window = .weekly
-        week.label = "wk"
-        var weekLeft = Piece(kind: .timeLeft)
-        weekLeft.window = .weekly
+    public static var defaultLimits: [LimitSettings] {
+        var weekLeft = BarWidget(.timeLeft, on: true)
         weekLeft.timeFormat = .largest
-        return [session, sessionLeft, Piece(kind: .divider), week, weekLeft]
+        return [
+            LimitSettings(window: .fiveHour),
+            LimitSettings(window: .weekly, widgets: [BarWidget(.label, on: true), BarWidget(.percent, on: true), weekLeft]),
+        ]
+    }
+
+    /// Adds limits that Claude Code reported and the settings don't have yet, turned off.
+    /// Returns whether there were any.
+    public mutating func addMissingLimits(_ reported: some Sequence<WindowID>) -> Bool {
+        let missing = Set(reported).subtracting(limits.map(\.window)).sorted(by: WindowID.displayOrder)
+        limits += missing.map { LimitSettings(window: $0, on: false) }
+        return !missing.isEmpty
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        limits = try c.decodeIfPresent([LimitSettings].self, forKey: .limits) ?? limits
+        lineBetweenLimits = try c.decodeIfPresent(Bool.self, forKey: .lineBetweenLimits) ?? lineBetweenLimits
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize
+        boldText = try c.decodeIfPresent(Bool.self, forKey: .boldText) ?? boldText
+        spacing = try c.decodeIfPresent(Double.self, forKey: .spacing) ?? spacing
+        warnColor = try c.decodeIfPresent(String.self, forKey: .warnColor) ?? warnColor
+        criticalColor = try c.decodeIfPresent(String.self, forKey: .criticalColor) ?? criticalColor
         refreshMinutes = try c.decodeIfPresent(Double.self, forKey: .refreshMinutes) ?? refreshMinutes
         staleAfterMinutes = try c.decodeIfPresent(Double.self, forKey: .staleAfterMinutes) ?? staleAfterMinutes
         useStatusLine = try c.decodeIfPresent(Bool.self, forKey: .useStatusLine) ?? useStatusLine
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? claudePath
-        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize
-        spacing = try c.decodeIfPresent(Double.self, forKey: .spacing) ?? spacing
-        pieces = try c.decodeIfPresent([Piece].self, forKey: .pieces) ?? pieces
-        // The file can be edited by hand, so keep the numbers inside what the app can draw and poll.
+        // The file can be edited by hand, so keep the numbers inside what the app can draw and poll,
+        // and keep each limit once: the settings window finds a limit by its name.
         refreshMinutes = min(max(refreshMinutes, 1), 120)
         staleAfterMinutes = min(max(staleAfterMinutes, 2), 1440)
         fontSize = min(max(fontSize, 8), 16)
         spacing = min(max(spacing, 0), 40)
-        for index in pieces.indices { pieces[index].width = min(max(pieces[index].width, 0), 300) }
+        var seen = Set<WindowID>()
+        limits = limits.filter { seen.insert($0.window).inserted }
     }
 
     public static func decode(_ data: Data) throws -> AppSettings {

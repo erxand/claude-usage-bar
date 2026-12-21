@@ -27,24 +27,26 @@ right-click it for the menu.
 **You don't see it?** A menu bar manager such as Hidden Bar can hide new items. Show the hidden items, then hold Cmd
 and drag this one to where you want it. You can also open the app again to get its settings window.
 
-## Pieces
+## Settings
 
-The menu bar item is a row of pieces. Add, remove, reorder and duplicate them in Settings.
+The layout follows the settings of [Stats](https://github.com/exelban/stats). The sidebar has a page for each limit:
+5-hour, weekly, and any model with its own weekly limit. On a page, turn the limit on or off and click the widgets you
+want. Drag the ones in use to reorder them, and drag the limits in the sidebar to reorder those.
 
-![Examples of pieces](docs/menubar-showcase-dark.png)
+![The settings page of the 5-hour limit](docs/settings.png)
 
-| Piece | Shows |
+| Widget | Shows |
 | --- | --- |
-| Usage | Percent used, or percent left |
-| Time left | How long until the window resets: `3h 4m`, `3:04`, `3h` or a percentage |
+| Label | The name of the limit, in your own words |
+| Percent, usage bar, usage ring | How much you have used, or have left |
+| Time left, time bar, time ring | How long until the limit resets: `3h 4m`, `3:04`, `3h` or a percentage |
 | Reset time | The clock time of the reset |
 | Pace | Usage compared with an even spend. Above `1.0×`, you run out before the reset |
-| Divider | A thin line, or your own text |
 
-Each piece has its own limit (5-hour, weekly, or a model's weekly limit), label, width, colors and warning levels.
-Usage and time left can be text, a bar or a ring.
+Each widget in use has its own options below, such as color and format. The gear at the bottom of the sidebar has the
+settings for the whole app: text size, spacing, how often to check, and opening at login.
 
-![Settings](docs/settings.png)
+![A menu bar item with more widgets](docs/menubar-showcase-dark.png)
 
 Changes apply at once. They are saved in `~/.claude-usage-bar/settings.json`, which you can also edit by hand while
 the app runs. Leave out anything you don't want to change from the default:
@@ -52,10 +54,9 @@ the app runs. Leave out anything you don't want to change from the default:
 ```json
 {
   "refreshMinutes": 3,
-  "pieces": [
-    { "kind": "usage", "window": "fiveHour", "style": "ring" },
-    { "kind": "timeLeft", "window": "fiveHour", "timeFormat": "colon" },
-    { "kind": "pace", "window": "weekly" }
+  "limits": [
+    { "window": "fiveHour", "widgets": [{ "kind": "ring" }, { "kind": "timeLeft", "timeFormat": "colon" }] },
+    { "window": "weekly", "label": "week", "widgets": [{ "kind": "label" }, { "kind": "pace" }] }
   ]
 }
 ```

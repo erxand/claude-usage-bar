@@ -8,17 +8,11 @@ struct DetailsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if model.windows.isEmpty {
-                Text(model.isRefreshing ? "Asking Claude Code…" : "No usage numbers yet").foregroundStyle(.secondary)
-            }
-            ForEach(model.windows.keys.sorted(by: WindowID.displayOrder), id: \.self) { id in
-                if let window = model.windows[id] { row(id, window) }
-            }
-            if let error = model.refreshError { problem(error) }
-            if let error = model.settingsError { problem(error) }
+            LimitRows(model: model)
+            Problems(model: model)
             Divider()
             HStack(spacing: 12) {
-                Text(updated).font(.caption).foregroundStyle(.secondary)
+                Text(model.updatedText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Refresh", systemImage: "arrow.clockwise", action: model.refresh).disabled(model.isRefreshing)
                 Button("Settings", systemImage: "gearshape", action: openSettings)
@@ -29,6 +23,20 @@ struct DetailsView: View {
         }
         .padding(16)
         .frame(width: 300)
+    }
+}
+
+/// Every limit with its bar, reset and pace.
+struct LimitRows: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if model.windows.isEmpty {
+            Text(model.isRefreshing ? "Asking Claude Code…" : "No usage numbers yet").foregroundStyle(.secondary)
+        }
+        ForEach(model.windows.keys.sorted(by: WindowID.displayOrder), id: \.self) { id in
+            if let window = model.windows[id] { row(id, window) }
+        }
     }
 
     private func row(_ id: WindowID, _ window: UsageWindow) -> some View {
@@ -45,8 +53,7 @@ struct DetailsView: View {
                 Text(timing(id, window, isExpired: isExpired))
                 Spacer()
                 if let pace = window.pace(at: model.now, duration: id.duration) {
-                    Text(String(format: "%.1f× pace", pace))
-                        .help("1.0× would use exactly the whole limit by the reset")
+                    Text(String(format: "%.1f× pace", pace)).help(WidgetKind.pace.help)
                 }
             }
             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -57,23 +64,30 @@ struct DetailsView: View {
     private func timing(_ id: WindowID, _ window: UsageWindow, isExpired: Bool) -> String {
         if isExpired { return "Window reset, waiting for new numbers" }
         guard let left = window.timeLeft(at: model.now), let reset = window.resetsAt else { return "No reset time given" }
-        let time = PieceContent.timeLeft(left, duration: id.duration, format: .short)
-        let clock = PieceContent.clock(reset, now: model.now, locale: .current, timeZone: .current)
+        let time = WidgetContent.timeLeft(left, duration: id.duration, format: .short)
+        let clock = WidgetContent.clock(reset, now: model.now, locale: .current, timeZone: .current)
         return "\(time) left · resets \(clock)"
     }
+}
 
-    private func problem(_ text: String) -> some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill")
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
+struct Problems: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ForEach([model.refreshError, model.settingsError].compactMap { $0 }, id: \.self) { problem in
+            Label(problem, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
+}
 
-    private var updated: String {
-        guard let newest = model.windows.values.map(\.updatedAt).max() else { return "" }
-        let minutes = Int(model.now.timeIntervalSince(newest) / 60)
+extension AppModel {
+    var updatedText: String {
+        guard let newest = windows.values.map(\.updatedAt).max() else { return "" }
+        let minutes = Int(now.timeIntervalSince(newest) / 60)
         let age = minutes < 1 ? "just now" : minutes < 60 ? "\(minutes)m ago" : "\(minutes / 60)h ago"
-        let isStale = model.windows.values.contains(where: model.isStale)
-        return isStale ? "Stale, last updated \(age)" : "Updated \(age)"
+        return windows.values.contains(where: isStale) ? "Stale, last updated \(age)" : "Updated \(age)"
     }
 }

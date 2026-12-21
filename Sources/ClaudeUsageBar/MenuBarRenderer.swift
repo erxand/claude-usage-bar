@@ -1,8 +1,8 @@
 import AppKit
 import UsageCore
 
-/// Draws the pieces into one image. The menu bar and the settings preview both use it,
-/// so the preview is always exact.
+/// Draws the widgets into one image. The menu bar and the settings window both use it,
+/// so what the settings show is always exact.
 struct MenuBarRenderer {
     private struct Block {
         var width: CGFloat
@@ -28,14 +28,32 @@ struct MenuBarRenderer {
     }
 
     func image() -> NSImage {
-        var blocks = settings.pieces.map(block)
+        var groups = settings.limits.filter(\.on)
+            .map { limit in limit.activeWidgets.map { block($0, limit, windows[limit.window]) } }
+            .filter { !$0.isEmpty }
+        if settings.lineBetweenLimits, !groups.isEmpty { groups = Array(groups.map { [$0] }.joined(separator: [[line]])) }
+        var blocks = Array(groups.joined())
         if needsAttention { blocks.append(symbol("clock.badge.exclamationmark")) }
         if blocks.isEmpty { blocks = [symbol("gauge.with.dots.needle.33percent")] }
+        return image(blocks)
+    }
 
+    /// One widget by itself, for the settings window. Without real numbers it shows invented ones,
+    /// because a row of dashes says nothing about what each widget looks like.
+    func image(of widget: BarWidget, in limit: LimitSettings) -> NSImage {
+        var window = windows[limit.window]
+        if window?.isExpired(at: now) ?? true || window?.pace(at: now, duration: limit.window.duration) == nil {
+            window = UsageWindow(usedPercent: 40, resetsAt: now.addingTimeInterval(limit.window.duration * 0.6), updatedAt: now)
+        }
+        window?.updatedAt = now
+        return image([block(widget, limit, window)])
+    }
+
+    private func image(_ blocks: [Block]) -> NSImage {
         let spacing = settings.spacing
         let width = blocks.map(\.width).reduce(0, +) + spacing * CGFloat(blocks.count - 1)
         // The handler runs each time the image is shown, so colors follow the menu bar's appearance.
-        let image = NSImage(size: NSSize(width: ceil(width), height: Self.height), flipped: false) { _ in
+        let image = NSImage(size: NSSize(width: max(ceil(width), 1), height: Self.height), flipped: false) { _ in
             var x: CGFloat = 0
             for block in blocks {
                 NSGraphicsContext.saveGraphicsState()
@@ -52,49 +70,49 @@ struct MenuBarRenderer {
 
     /// The same content in words, for VoiceOver.
     func spokenText() -> String {
-        settings.pieces.filter { $0.kind != .divider }
-            .map { "\($0.title) \(PieceContent(piece: $0, windows: windows, now: now).text)" }
-            .joined(separator: ", ")
+        settings.limits.filter(\.on).map { limit in
+            let words = limit.activeWidgets.filter { $0.kind != .label }.map { widget in
+                let content = WidgetContent(widget: widget, limit: limit, window: windows[limit.window], now: now)
+                return "\(widget.kind.title) \(content.text)"
+            }
+            return "\(limit.window.title): \(words.joined(separator: ", "))"
+        }.joined(separator: ". ")
     }
 
-    // MARK: Pieces
+    // MARK: Widgets
 
-    private func block(_ piece: Piece) -> Block {
-        let content = PieceContent(piece: piece, windows: windows, now: now)
-        if piece.kind == .divider { return divider(piece) }
-
-        let color = color(piece, content.level)
+    private func block(_ widget: BarWidget, _ limit: LimitSettings, _ window: UsageWindow?) -> Block {
+        let content = WidgetContent(widget: widget, limit: limit, window: window, now: now)
+        let hasLabelAbove = widget.labelAbove && widget.kind != .label && !limit.label.isEmpty
+        let color = color(widget, content.level)
         var block: Block
-        switch piece.kind.hasFraction ? piece.style : .text {
-        case .text: block = text(content.text, piece: piece, color: color)
-        case .bar: block = bar(content.fraction, width: piece.width > 0 ? piece.width : 40, color: color)
-        case .ring: block = ring(content.fraction, color: color)
+        if widget.kind.isBar {
+            block = bar(content.fraction, width: widget.width, color: color)
+        } else if widget.kind.isRing {
+            block = ring(content.fraction, color: color)
+        } else {
+            block = text(content.text, size: hasLabelAbove ? min(settings.fontSize, 11) : settings.fontSize, color: color)
         }
-        if !piece.label.isEmpty { block = labelled(block, piece: piece) }
-        if let window = windows[piece.window], isStale(window) { block.alpha = 0.45 }
+        if hasLabelAbove { block = labelled(block, limit.label) }
+        if let window, isStale(window) { block.alpha = 0.45 }
         return block
     }
 
-    private func color(_ piece: Piece, _ level: PieceContent.Level) -> NSColor {
-        let normal = NSColor(hex: piece.color) ?? .labelColor
-        guard piece.colorByLevel else { return normal }
+    private func color(_ widget: BarWidget, _ level: WidgetContent.Level) -> NSColor {
+        guard widget.color == BarWidget.automaticColor else { return NSColor(hex: widget.color) ?? .labelColor }
+        if widget.kind == .label { return .labelColor.faded(0.65) }
         switch level {
-        case .normal: return normal
-        case .warning: return NSColor(hex: piece.warnColor) ?? normal
-        case .critical: return NSColor(hex: piece.criticalColor) ?? normal
+        case .normal: return .labelColor
+        case .warning: return NSColor(hex: settings.warnColor) ?? .labelColor
+        case .critical: return NSColor(hex: settings.criticalColor) ?? .labelColor
         }
     }
 
-    private func usesTopLabel(_ piece: Piece) -> Bool {
-        !piece.label.isEmpty && piece.labelPosition == .top
-    }
-
-    private func text(_ string: String, piece: Piece, color: NSColor) -> Block {
-        let size = usesTopLabel(piece) ? min(settings.fontSize, 11) : settings.fontSize
-        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: piece.bold ? .bold : .medium)
+    private func text(_ string: String, size: Double, color: NSColor) -> Block {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: settings.boldText ? .bold : .medium)
         let text = NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color])
         let textSize = text.size()
-        return Block(width: max(ceil(textSize.width), piece.width)) { rect in
+        return Block(width: ceil(textSize.width)) { rect in
             text.draw(at: NSPoint(x: rect.midX - textSize.width / 2, y: rect.midY - textSize.height / 2))
         }
     }
@@ -133,32 +151,22 @@ struct MenuBarRenderer {
         }
     }
 
-    private func labelled(_ block: Block, piece: Piece) -> Block {
-        let onTop = usesTopLabel(piece)
-        let font = NSFont.systemFont(ofSize: onTop ? 8 : max(settings.fontSize - 1, 8), weight: .medium)
-        let label = NSAttributedString(string: piece.label, attributes: [
-            .font: font, .foregroundColor: NSColor.labelColor.faded(0.65),
+    private func labelled(_ block: Block, _ string: String) -> Block {
+        let label = NSAttributedString(string: string, attributes: [
+            .font: NSFont.systemFont(ofSize: 8, weight: .medium), .foregroundColor: NSColor.labelColor.faded(0.65),
         ])
         let size = label.size()
-        if onTop {
-            return Block(width: max(block.width, ceil(size.width))) { rect in
-                label.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.maxY - size.height + 0.5))
-                block.draw(NSRect(x: rect.midX - block.width / 2, y: 0, width: block.width, height: 14))
-            }
-        }
-        let gap: CGFloat = 3
-        return Block(width: ceil(size.width) + gap + block.width) { rect in
-            label.draw(at: NSPoint(x: rect.minX, y: rect.midY - size.height / 2))
-            block.draw(NSRect(x: rect.maxX - block.width, y: rect.minY, width: block.width, height: rect.height))
+        return Block(width: max(block.width, ceil(size.width))) { rect in
+            label.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.maxY - size.height + 0.5))
+            block.draw(NSRect(x: rect.midX - block.width / 2, y: 0, width: block.width, height: 14))
         }
     }
 
-    private func divider(_ piece: Piece) -> Block {
-        if !piece.label.isEmpty { return text(piece.label, piece: piece, color: color(piece, .normal)) }
-        let color = (NSColor(hex: piece.color) ?? .labelColor).faded(0.35)
-        return Block(width: max(1, piece.width)) { rect in
+    private var line: Block {
+        let color = NSColor.labelColor.faded(0.35)
+        return Block(width: 1) { rect in
             color.setFill()
-            NSRect(x: rect.midX - 0.5, y: rect.midY - 6, width: 1, height: 12).fill()
+            NSRect(x: rect.minX, y: rect.midY - 6, width: 1, height: 12).fill()
         }
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 
-/// What a piece says right now, before any drawing.
-public struct PieceContent: Equatable, Sendable {
+/// What a widget says right now, before any drawing.
+public struct WidgetContent: Equatable, Sendable {
     public enum Level: Sendable { case normal, warning, critical }
 
     public var text: String
@@ -11,45 +11,46 @@ public struct PieceContent: Equatable, Sendable {
 
     public static let unknownText = "–"
 
-    public init(piece: Piece, windows: [WindowID: UsageWindow], now: Date, locale: Locale = .current, timeZone: TimeZone = .current) {
+    /// Pace has its own levels: a little ahead is worth a look, half as much again is trouble.
+    static let paceWarnAt = 1.1
+    static let paceCriticalAt = 1.5
+
+    public init(
+        widget: BarWidget, limit: LimitSettings, window: UsageWindow?, now: Date,
+        locale: Locale = .current, timeZone: TimeZone = .current
+    ) {
         text = Self.unknownText
         fraction = nil
         level = .normal
 
-        if piece.kind == .divider {
-            text = piece.label
-            return
-        }
-        guard let window = windows[piece.window], !window.isExpired(at: now) else { return }
-        let duration = piece.window.duration
+        if widget.kind == .label { text = limit.label }
+        guard let window, !window.isExpired(at: now) else { return }
+        let duration = limit.window.duration
         let pace = window.pace(at: now, duration: duration)
 
-        switch piece.kind {
-        case .usage:
-            let shown = piece.direction == .used ? window.usedPercent : max(100 - window.usedPercent, 0)
+        switch widget.kind {
+        case .label:
+            return
+        case .percent, .bar, .ring:
+            let shown = widget.direction == .used ? window.usedPercent : max(100 - window.usedPercent, 0)
             text = "\(Int(shown.rounded()))%"
             fraction = min(max(shown / 100, 0), 1)
-        case .timeLeft:
+        case .timeLeft, .timeBar, .timeRing:
             if let left = window.timeLeft(at: now) {
                 fraction = min(left / duration, 1)
-                text = Self.timeLeft(left, duration: duration, format: piece.timeFormat)
+                text = Self.timeLeft(left, duration: duration, format: widget.timeFormat)
             }
         case .resetTime:
             if let reset = window.resetsAt {
                 text = Self.clock(reset, now: now, locale: locale, timeZone: timeZone)
             }
         case .pace:
-            if let pace { text = Self.pace(pace, format: piece.paceFormat) }
-        case .divider:
-            break
+            guard let pace else { return }
+            text = Self.pace(pace, format: widget.paceFormat)
+            level = pace >= Self.paceCriticalAt ? .critical : pace >= Self.paceWarnAt ? .warning : .normal
+            return
         }
-
-        let measure = piece.kind == .pace ? (pace ?? 0) * 100 : window.usedPercent
-        if measure >= piece.criticalAt {
-            level = .critical
-        } else if measure >= piece.warnAt {
-            level = .warning
-        }
+        level = window.usedPercent >= limit.criticalAt ? .critical : window.usedPercent >= limit.warnAt ? .warning : .normal
     }
 
     public static func timeLeft(_ seconds: TimeInterval, duration: TimeInterval, format: TimeFormat) -> String {
