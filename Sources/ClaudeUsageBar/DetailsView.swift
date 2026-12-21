@@ -14,15 +14,8 @@ struct DetailsView: View {
             HStack(spacing: 12) {
                 Text(model.updatedText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise", action: model.refresh).disabled(model.isRefreshing)
-                    .help("Check usage now")
-                Button("Settings", systemImage: "gearshape", action: openSettings)
-                    .help("Settings")
-                Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
-                    .help("Quit Claude Usage Bar")
+                AppButtons(model: model, settingsTip: "Open settings", openSettings: openSettings)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
         }
         .padding(16)
         .frame(width: 300)

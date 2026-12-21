@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             model.refreshIfOlder(than: 60)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            // macOS can leave another app active after this click, and then tooltips would not appear.
+            popover.contentViewController?.view.window?.allowsToolTipsWhenApplicationIsInactive = true
             NSApp.activate()
         }
     }
