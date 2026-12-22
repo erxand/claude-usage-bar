@@ -3,10 +3,11 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = AppModel()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
+    private var clicksElsewhere: Any?
     private var settingsWindow: NSWindow?
     private var changes: AnyCancellable?
 
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: DetailsView(model: model) { [weak self] in
             self?.popover.performClose(nil)
             self?.showSettings()
@@ -59,8 +61,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             // macOS can leave another app active after this click, and then tooltips would not appear.
             popover.contentViewController?.view.window?.allowsToolTipsWhenApplicationIsInactive = true
+            closePopoverOnClicksElsewhere()
             NSApp.activate()
         }
+    }
+
+    /// A transient popover only closes by itself while its app is active, and macOS can leave another app active.
+    private func closePopoverOnClicksElsewhere() {
+        stopWatchingClicks()
+        clicksElsewhere = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // The menu bar item closes the popover itself. Closing it here too would make that click open it again.
+                if let item = self.statusItem.button?.window, item.frame.contains(NSEvent.mouseLocation) { return }
+                self.popover.performClose(nil)
+            }
+        }
+    }
+
+    private func stopWatchingClicks() {
+        clicksElsewhere.map(NSEvent.removeMonitor)
+        clicksElsewhere = nil
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        stopWatchingClicks()
     }
 
     private func showMenu() {
